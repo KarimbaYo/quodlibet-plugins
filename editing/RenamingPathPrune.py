@@ -1,3 +1,5 @@
+# Copyright 2026 Yoann Guerin
+#
 # This program is free software; you can redistribute it and/or modify
 # it under the terms of the GNU General Public License as published by
 # the Free Software Foundation; either version 2 of the License, or
@@ -22,6 +24,7 @@ class RenamingPathPrune(Gtk.Box, RenameFilesPlugin):
     PLUGIN_ICON = Icons.EDIT_FIND_REPLACE
 
     __gsignals__ = {"changed": (GObject.SignalFlags.RUN_LAST, None, ())}
+    _order = 0.2
     active = True
 
     @classmethod
@@ -117,22 +120,86 @@ class RenamingPathPrune(Gtk.Box, RenameFilesPlugin):
         return [w.strip().lower() for w in words_str.split(',') if w.strip()]
 
     def _get_best_value(self, part, priority_words, avoid_words):
-        values = [v.strip() for v in part.split(',')]
-        if len(values) <= 1:
-            return part
+        """
+        Sélectionne la meilleure valeur parmi une liste séparée par des virgules.
+        Gère spécifiquement :
+        1. Les marqueurs $$$ (langues).
+        2. Les préfixes de formatage (ex: underscore '_') communs à la liste.
+           Si un élément commence par '_', le résultat final commencera aussi par '_'.
+        """
+        # --- GESTION DES MARQUEURS $$$ (Inchangé) ---
+        has_prefix_marker = part.startswith("$$$")
+        has_suffix_marker = part.endswith("$$$")
 
+        clean_part = part
+        if has_prefix_marker or has_suffix_marker:
+            clean_part = part.replace("$$$", "")
+
+        # --- DÉTECTION DU PRÉFIXE DE FORMATAGE (Nouveau) -
+        format_prefix = ""
+        working_part = clean_part
+
+        # On supporte plusieurs underscores si besoin, mais généralement c'est un seul
+        if working_part.startswith("_"):
+            format_prefix = "_"
+
+        # --- SPLITTING ET SÉLECTION ---
+        values = [v.strip() for v in working_part.split(',')]
+
+        # Nettoyage individuel : si on a détecté un préfixe global, on le retire des valeurs pour comparer proprement
+        if format_prefix:
+            # On retire '_' au début de chaque valeur si présent (pour comparer "Chill-out" et "Trance")
+            clean_values = []
+            for v in values:
+                if v.startswith("_") and ", " in v:
+                    clean_values.append(v[1:]) # On retire le '_'
+                else:
+                    clean_values.append(v)
+            values = clean_values
+
+        if len(values) <= 1:
+            # Si une seule valeur, on remet le préfixe s'il était là et qu'il manque
+            res = values[0] if values else ""
+            if format_prefix and not res.startswith("_"):
+                res = "_" + res
+            # Remise des $$$ si besoin
+            if has_prefix_marker or has_suffix_marker:
+                return f"$$${res}$$$"
+            return res
+
+        best_value = None
+
+        # Priorité
         for p_word in priority_words:
             for value in values:
+                # Comparaison sans casse, mais attention si on a retiré l'underscore
                 if p_word == value.lower():
-                    return value
-
-        found_value = None
-        for value in values:
-            if value.lower() not in avoid_words:
-                found_value = value
+                    best_value = value
+                    break
+            if best_value:
                 break
 
-        return found_value if found_value is not None else values[0]
+        # Évitation
+        if not best_value:
+            for value in values:
+                if value.lower() not in avoid_words:
+                    best_value = value
+                    break
+
+        # Défaut : premier
+        if not best_value:
+            best_value = values[0]
+
+        # --- RECONSTRUCTION AVEC PRÉFIXE ---
+        # On s'assure que si le format original avait un '_', le résultat l'a aussi.
+        if format_prefix and not best_value.startswith("_"):
+            best_value = "_" + best_value
+
+        # Remise des $$$ si besoin
+        if has_prefix_marker or has_suffix_marker:
+            return f"$$${best_value}$$$"
+
+        return best_value
 
     def filter_list(self, songs, paths):
         max_folders_str = self._maxfolders_entry.get_text()
@@ -148,6 +215,7 @@ class RenamingPathPrune(Gtk.Box, RenameFilesPlugin):
 
         new_paths = []
         for path in paths:
+            print_d(f"Traitement entrée P : {path}")
             if "//" in path:
                 pre, post = path.split('//', 1)
                 pre_parts = pre.split('/')
@@ -156,11 +224,13 @@ class RenamingPathPrune(Gtk.Box, RenameFilesPlugin):
                     new_pre_parts.append(self._get_best_value(
                         part, priority_words, avoid_words))
                 processed_pre = "/".join(new_pre_parts)
-                new_paths.append(processed_pre + "/" + post)
+                new_paths.append(processed_pre + "//" + post)
+                print_d(f"Traitement sortie P1 : {processed_pre}")
                 continue
 
             if max_folders == 0:
                 new_paths.append(path)
+                print_d(f"Traitement sortie P0 : {path}")
                 continue
 
             parts = path.split("/")
@@ -183,5 +253,6 @@ class RenamingPathPrune(Gtk.Box, RenameFilesPlugin):
 
             new_path = "/".join(new_parts)
             new_paths.append(new_path)
+            print_d(f"Traitement sortie P : {new_path}")
 
         return new_paths
